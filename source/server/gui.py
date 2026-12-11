@@ -1255,7 +1255,7 @@ class ServerControlApp:
 
         tk.Label(
             sidebar,
-            text="DANH SÁCH BẢNG CSDL",
+            text="DANH SÁCH BẢNG",
             bg=PANEL,
             fg=ACCENT,
             font=("Segoe UI", 9, "bold"),
@@ -1368,7 +1368,7 @@ class ServerControlApp:
 
         tk.Label(
             inspector_wrap,
-            text="CHI TIẾT BẢN GHI ĐANG CHỌN (đầy đủ giá trị từng cột)",
+            text="CHI TIẾT BẢN GHI ĐANG CHỌN",
             bg=PANEL,
             fg=MUTED,
             font=("Segoe UI", 8, "bold"),
