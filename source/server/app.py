@@ -203,6 +203,7 @@ class GameServer:
                     self.sessions.add(session)
                     session.start()
                     session.send({"type": "HELLO", "protocol": PROTOCOL_VERSION})
+                    LOG.info("CONNECT %s", address)
         finally:
             self.shutdown()
 
@@ -335,6 +336,7 @@ class GameServer:
             self.tokens[session.token] = (pid, now+120)
             session.send({"type": "AUTH_OK", "user": user, "token": session.token, "resumed": kind == "RESUME"})
             self._lobby(session)
+            LOG.info("AUTH %s user=%s id=%s addr=%s", kind, user["username"], user["id"], session.address)
 
     def handle(self, session, message):
         kind = message["type"]
@@ -378,6 +380,7 @@ class GameServer:
                 session.room_id = rid
                 self._broadcast_room(room)
                 self._broadcast_lobby()
+                LOG.info("ROOM_CREATE id=%s name=%s host=%s cap=%d bots=%d", rid, name, session.user["username"], capacity, bots)
             elif kind in ("JOIN_ROOM", "QUICK_JOIN"):
                 if session.room_id:
                     raise ValueError("Hãy rời phòng hiện tại trước.")
@@ -396,6 +399,7 @@ class GameServer:
                     room.arena.spawn(session.pid, session.user["display_name"], session.user["skin_color"])
                 self._broadcast_room(room)
                 self._broadcast_lobby()
+                LOG.info("ROOM_JOIN id=%s user=%s", room.id, session.user["username"])
             elif kind == "START_GAME":
                 room = self._room(session)
                 if room.host != session.pid:
@@ -408,6 +412,7 @@ class GameServer:
                     self.persist(self.db.room_status, room.id, "PLAYING")
                     self._broadcast_room(room)
                     self._broadcast_lobby()
+                    LOG.info("ROOM_START id=%s players=%d bots=%d", room.id, len(room.members), room.bots)
             elif kind == "PLAYER_INPUT":
                 room = self._room(session)
                 if not room.arena:
@@ -475,9 +480,76 @@ class GameServer:
         with self.lock:
             for session in list(self.users.values()):
                 if session.user["username"] == username.lower():
+                    LOG.info("KICK username=%s id=%s", session.user["username"], session.user["id"])
                     session.close()
                     return True
         return False
+
+    def kick_user_id(self, uid, revoke_token=False):
+        pid = str(uid)
+        kicked = False
+        with self.lock:
+            if revoke_token:
+                self.tokens = {t: v for t, v in self.tokens.items() if v[0] != pid}
+            session = self.users.get(pid)
+            if session:
+                uname = session.user["username"] if session.user else pid
+                if revoke_token:
+                    session.token = None
+                LOG.info("KICK username=%s id=%s", uname, pid)
+                session.close()
+                kicked = True
+        return kicked
+
+    def sync_online_user(self, user_dict):
+        pid = str(user_dict["id"])
+        with self.lock:
+            session = self.users.get(pid)
+            if not session or not session.user:
+                return False
+            for key in ("username", "display_name", "skin_color", "highest_score"):
+                if key in user_dict:
+                    session.user[key] = user_dict[key]
+            room = self.rooms.get(session.room_id) if session.room_id else None
+            if room:
+                self._broadcast_room(room)
+            else:
+                self._lobby(session)
+            return True
+
+    def online_snapshot(self):
+        with self.lock:
+            rooms = []
+            for r in self.rooms.values():
+                host_session = r.members.get(r.host)
+                host_name = host_session.user["display_name"] if host_session and host_session.user else r.host
+                rooms.append({
+                    **r.summary(),
+                    "host_name": host_name,
+                })
+            online_users = []
+            for pid, s in self.users.items():
+                if not s.user:
+                    continue
+                room = self.rooms.get(s.room_id) if s.room_id else None
+                online_users.append({
+                    "id": s.user["id"],
+                    "username": s.user["username"],
+                    "display_name": s.user["display_name"],
+                    "skin_color": s.user["skin_color"],
+                    "highest_score": s.user["highest_score"],
+                    "address": f"{s.address[0]}:{s.address[1]}",
+                    "room": f"{room.name} ({room.id})" if room else "Sảnh chính",
+                })
+            return {
+                "connections": len(self.sessions),
+                "online_count": len(online_users),
+                "room_count": len(rooms),
+                "tick_ms": round(self.tick_ms, 2),
+                "online_ids": {int(u["id"]) for u in online_users},
+                "rooms": rooms,
+                "users": online_users,
+            }
 
     def shutdown(self):
         with self.lock:

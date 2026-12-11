@@ -27,7 +27,18 @@ def main():
     parser.add_argument("--database", choices=["sqlite", "mysql"], default=os.getenv("DATABASE_MODE", "sqlite"))
     parser.add_argument("--db-path", default=str(ROOT/"data"/"slither.db"))
     parser.add_argument("--console", action="store_true", help="Enable status / kick USER / stop commands")
+    parser.add_argument("--gui", action="store_true", help="Launch Server Control Panel GUI")
+    parser.add_argument("--no-autostart", action="store_true", help="With --gui, open without immediately starting server")
     args = parser.parse_args()
+    if args.gui:
+        from server.gui import run_gui
+        return run_gui(
+            host=args.host,
+            port=args.port,
+            db_mode=args.database,
+            db_path=args.db_path,
+            auto_start=not args.no_autostart,
+        )
     (ROOT/"data").mkdir(exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         handlers=[logging.StreamHandler(), logging.FileHandler(ROOT/"data"/"server.log", encoding="utf-8")])
