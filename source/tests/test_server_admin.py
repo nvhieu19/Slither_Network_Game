@@ -1,4 +1,5 @@
 """Tests for Server GUI admin CRUD, DB table viewer, and live server helpers."""
+import logging
 from pathlib import Path
 import tempfile
 import threading
@@ -9,7 +10,12 @@ import unittest
 from common.config import SKINS
 from server.app import GameServer
 from server.database import Database
-from server.gui import ServerControlApp
+from server.gui import (
+    EVENT_FILTER_KEY_TO_LABEL,
+    ServerControlApp,
+    classify_log_tag,
+    event_matches_filter,
+)
 from tests.test_network import Wire
 
 
@@ -219,19 +225,123 @@ class ServerAdminLiveAndGuiTests(unittest.TestCase):
                 app._load_table_data("rooms")
                 self.assertEqual(len(app.db_tree.get_children()), 1)
 
-                # Busy port check must catch an already-running GameServer on the same port
+            # Busy port check must catch an already-running GameServer on the same port
                 with self.assertRaises(OSError):
                     ServerControlApp._check_port_available("0.0.0.0", app.server.port)
             finally:
                 client.close()
         finally:
             app.closing = True
+            app._cancel_polls()
             if app.server:
                 app.server.shutdown()
             if app.server_thread:
                 app.server_thread.join(3)
             try:
-                import logging
+                logging.getLogger().removeHandler(app.log_handler)
+            except Exception:
+                pass
+            root.destroy()
+
+    def test_event_viewer_filter_presets_and_gui_dropdown(self):
+        # Pure classification + filter matching checks
+        self.assertEqual(classify_log_tag(logging.CRITICAL, "Fatal crash"), "CRITICAL")
+        self.assertEqual(classify_log_tag(logging.ERROR, "Server exited unexpectedly"), "CRITICAL")
+        self.assertEqual(classify_log_tag(logging.ERROR, "Port 0.0.0.0:5555 already in use"), "ERROR")
+        self.assertEqual(classify_log_tag(logging.WARNING, "CLIENT_ERROR type=LOGIN error=Sai mật khẩu"), "WARNING")
+
+        self.assertTrue(event_matches_filter("ALL_ERRORS", "CRITICAL", "Server exited unexpectedly"))
+        self.assertTrue(event_matches_filter("ALL_ERRORS", "ERROR", "Port 0.0.0.0:5555 already in use"))
+        self.assertTrue(event_matches_filter("ALL_ERRORS", "WARNING", "CLIENT_ERROR type=LOGIN"))
+        self.assertFalse(event_matches_filter("ALL_ERRORS", "INFO", "LISTEN 0.0.0.0:5555"))
+
+        self.assertTrue(event_matches_filter("ERR_DB", "ERROR", "Database write failed (attempt 1)"))
+        self.assertFalse(event_matches_filter("ERR_DB", "INFO", "DATABASE connected: SQLite"))
+        self.assertTrue(event_matches_filter("ERR_NETWORK", "ERROR", "Port 0.0.0.0:5555 already in use"))
+        self.assertTrue(event_matches_filter("ERR_AUTH_CLIENT", "WARNING", "CLIENT_ERROR type=LOGIN error=Sai mật khẩu"))
+        self.assertTrue(event_matches_filter("ERR_ENGINE", "ERROR", "Simulation tick failed"))
+        self.assertFalse(event_matches_filter("ALL", "STATUS", "2026 INFO STATUS connections=0", hide_status=True))
+
+        # Live Tkinter GUI dropdown behavior check
+        root = tk.Tk()
+        root.withdraw()
+        app = ServerControlApp(
+            root,
+            port=0,
+            db_mode="sqlite",
+            db_path=str(self.db_path),
+            auto_start=False,
+        )
+        try:
+            # Free-text log search must be removed, checkboxes kept, dropdown added
+            self.assertFalse(hasattr(app, "var_log_search"))
+            self.assertTrue(hasattr(app, "var_hide_status"))
+            self.assertTrue(hasattr(app, "var_autoscroll"))
+            self.assertEqual(str(app.combo_event_filter.cget("state")), "readonly")
+
+            # Switch to "Tất cả các lỗi" while no errors exist -> shows empty hint
+            app.var_event_filter.set(EVENT_FILTER_KEY_TO_LABEL["ALL_ERRORS"])
+            app._rerender_log()
+            self.assertTrue(app._log_showing_empty_hint)
+
+            # Emit representative events across categories
+            app.log_queue.put((logging.INFO, "2026-12-16 INFO STATUS connections=0"))
+            app.log_queue.put((logging.ERROR, "2026-12-16 ERROR Database write failed (attempt 1)"))
+            app.log_queue.put((logging.ERROR, "2026-12-16 ERROR Port 0.0.0.0:5555 already in use"))
+            app.log_queue.put((logging.WARNING, "2026-12-16 WARNING CLIENT_ERROR addr=('127.0.0.1', 9) type=LOGIN error=Sai mật khẩu"))
+            app.log_queue.put((logging.ERROR, "2026-12-16 ERROR Server exited unexpectedly"))
+            app._poll_log_queue()
+            root.update()
+
+            self.assertFalse(app._log_showing_empty_hint)
+            all_err_text = app.log_text.get("1.0", "end")
+            self.assertIn("Database write failed", all_err_text)
+            self.assertIn("Port 0.0.0.0:5555 already in use", all_err_text)
+            self.assertIn("CLIENT_ERROR", all_err_text)
+            self.assertIn("Server exited unexpectedly", all_err_text)
+            self.assertNotIn("STATUS connections=0", all_err_text)
+            self.assertIn("1 nghiêm trọng", app.event_summary_var.get())
+            self.assertIn("2 lỗi", app.event_summary_var.get())
+            self.assertIn("1 cảnh báo", app.event_summary_var.get())
+
+            # Filter strictly by Database errors
+            app.var_event_filter.set(EVENT_FILTER_KEY_TO_LABEL["ERR_DB"])
+            app._rerender_log()
+            db_text = app.log_text.get("1.0", "end")
+            self.assertIn("Database write failed", db_text)
+            self.assertNotIn("Port 0.0.0.0:5555", db_text)
+            self.assertNotIn("CLIENT_ERROR", db_text)
+
+            # Filter strictly by Network/Port errors
+            app.var_event_filter.set(EVENT_FILTER_KEY_TO_LABEL["ERR_NETWORK"])
+            app._rerender_log()
+            net_text = app.log_text.get("1.0", "end")
+            self.assertIn("Port 0.0.0.0:5555", net_text)
+            self.assertNotIn("Database write failed", net_text)
+
+            # Filter strictly by Critical errors
+            app.var_event_filter.set(EVENT_FILTER_KEY_TO_LABEL["CRITICAL"])
+            app._rerender_log()
+            crit_text = app.log_text.get("1.0", "end")
+            self.assertIn("Server exited unexpectedly", crit_text)
+            self.assertNotIn("Port 0.0.0.0:5555", crit_text)
+
+            # Toggle badge switches to ALL_ERRORS then back to ALL
+            app._toggle_all_errors_filter()
+            self.assertEqual(app._current_event_filter_key(), "ALL_ERRORS")
+            app._toggle_all_errors_filter()
+            self.assertEqual(app._current_event_filter_key(), "ALL")
+            all_text = app.log_text.get("1.0", "end")
+            self.assertIn("STATUS connections=0", all_text)
+
+            # Checkbox "Ẩn log STATUS (5s)" still hides STATUS lines
+            app.var_hide_status.set(True)
+            app._rerender_log()
+            self.assertNotIn("STATUS connections=0", app.log_text.get("1.0", "end"))
+        finally:
+            app.closing = True
+            app._cancel_polls()
+            try:
                 logging.getLogger().removeHandler(app.log_handler)
             except Exception:
                 pass

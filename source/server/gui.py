@@ -58,6 +58,23 @@ SKIN_LABELS = {
 }
 
 
+EVENT_FILTER_PRESETS = (
+    ("ALL", "Tất cả sự kiện (Toàn bộ nhật ký)"),
+    ("ALL_ERRORS", "Tất cả các lỗi (Critical · Error · Warning)"),
+    ("CRITICAL", "[CRITICAL] Lỗi nghiêm trọng"),
+    ("ERROR", "[ERROR] Lỗi hệ thống"),
+    ("WARNING", "[WARNING] Cảnh báo"),
+    ("ERR_DB", "Lỗi Cơ sở dữ liệu (Database / SQL)"),
+    ("ERR_NETWORK", "Lỗi Mạng & Cổng (Port / Socket / Protocol)"),
+    ("ERR_AUTH_CLIENT", "Lỗi Xác thực & Yêu cầu Client (Auth / Request)"),
+    ("ERR_ENGINE", "Lỗi Mô phỏng & Server (Simulation / Runtime)"),
+    ("INFO", "[INFO] Thông tin hoạt động"),
+)
+EVENT_FILTER_LABEL_TO_KEY = {label: key for key, label in EVENT_FILTER_PRESETS}
+EVENT_FILTER_KEY_TO_LABEL = {key: label for key, label in EVENT_FILTER_PRESETS}
+ERROR_TAGS = frozenset(("CRITICAL", "ERROR", "WARNING"))
+
+
 def load_env():
     path = ROOT / ".env"
     if path.exists():
@@ -68,11 +85,16 @@ def load_env():
 
 
 def classify_log_tag(levelno, line):
+    upper = line.upper()
+    if levelno >= logging.CRITICAL or (
+        levelno >= logging.ERROR
+        and any(tok in upper for tok in ("SERVER EXITED UNEXPECTEDLY", "EXHAUSTED RETRIES"))
+    ):
+        return "CRITICAL"
     if levelno >= logging.ERROR:
         return "ERROR"
     if levelno >= logging.WARNING:
         return "WARNING"
-    upper = line.upper()
     if " STATUS " in upper:
         return "STATUS"
     if " DEATH " in upper:
@@ -84,6 +106,93 @@ def classify_log_tag(levelno, line):
     if " DISCONNECT " in upper:
         return "MUTED"
     return "INFO"
+
+
+def event_matches_filter(filter_key, tag, text, hide_status=False):
+    if hide_status and tag == "STATUS":
+        return False
+    if filter_key == "ALL":
+        return True
+    if filter_key == "ALL_ERRORS":
+        return tag in ERROR_TAGS
+    if filter_key == "CRITICAL":
+        return tag == "CRITICAL"
+    if filter_key == "ERROR":
+        return tag in ("CRITICAL", "ERROR")
+    if filter_key == "WARNING":
+        return tag == "WARNING"
+    if filter_key == "INFO":
+        return tag not in ERROR_TAGS
+    if tag not in ERROR_TAGS:
+        return False
+
+    lower = text.lower()
+    if filter_key == "ERR_DB":
+        return any(
+            tok in lower
+            for tok in (
+                "database",
+                "cơ sở dữ liệu",
+                "csdl",
+                "sqlite",
+                "mysql",
+                "sql",
+                "đọc bảng",
+                "danh sách bảng",
+                "danh sách người chơi",
+            )
+        )
+    if filter_key == "ERR_NETWORK":
+        return any(
+            tok in lower
+            for tok in (
+                "port ",
+                "cannot listen",
+                "already in use",
+                "socket",
+                "protocol_error",
+                "protocol",
+                "rate limit",
+                "frame",
+                "timeout",
+                "cổng",
+                "mạng",
+                "oserror",
+            )
+        )
+    if filter_key == "ERR_AUTH_CLIENT":
+        return any(
+            tok in lower
+            for tok in (
+                "client_error",
+                "request failed",
+                "type=login",
+                "type=register",
+                "type=resume",
+                "đăng nhập",
+                "tài khoản",
+                "mật khẩu",
+                "phòng",
+                "phiên",
+                "chủ phòng",
+                "input không hợp lệ",
+            )
+        )
+    if filter_key == "ERR_ENGINE":
+        return any(
+            tok in lower
+            for tok in (
+                "simulation",
+                "tick",
+                "gameserver",
+                "server exited",
+                "server đang dừng",
+                "lệnh không hợp lệ",
+                "cú pháp",
+                "không tìm thấy người chơi",
+            )
+        )
+    return True
 
 
 class QueueLogHandler(logging.Handler):
@@ -354,6 +463,7 @@ class ServerControlApp:
         self.server_thread = None
         self.started_at = None
         self.closing = False
+        self._after_ids = {}
 
         # Config variables
         self.var_host = tk.StringVar(value=host)
@@ -367,9 +477,11 @@ class ServerControlApp:
         self.log_handler = QueueLogHandler(self.log_queue)
         self.cmd_history = []
         self.cmd_history_idx = -1
-        self.var_log_search = tk.StringVar(value="")
+        self.var_event_filter = tk.StringVar(value=EVENT_FILTER_PRESETS[0][1])
         self.var_hide_status = tk.BooleanVar(value=False)
         self.var_autoscroll = tk.BooleanVar(value=True)
+        self.event_summary_var = tk.StringVar(value="0 lỗi · 0 cảnh báo")
+        self._log_showing_empty_hint = False
 
         # Players state
         self.var_player_search = tk.StringVar(value="")
@@ -689,10 +801,17 @@ class ServerControlApp:
         toolbar = tk.Frame(self.tab_log, bg=PANEL, highlightthickness=1, highlightbackground=EDGE, padx=10, pady=8)
         toolbar.pack(fill="x", pady=(8, 6))
 
-        tk.Label(toolbar, text="Lọc log:", bg=PANEL, fg=MUTED, font=("Segoe UI", 9)).pack(side="left")
-        search_entry = self._make_entry(toolbar, self.var_log_search, width=26)
-        search_entry.pack(side="left", padx=(6, 12), ipady=3)
-        self.var_log_search.trace_add("write", lambda *_: self._rerender_log())
+        tk.Label(toolbar, text="Lọc lỗi / sự kiện:", bg=PANEL, fg=MUTED, font=("Segoe UI", 9)).pack(side="left")
+        self.combo_event_filter = ttk.Combobox(
+            toolbar,
+            textvariable=self.var_event_filter,
+            values=[label for _key, label in EVENT_FILTER_PRESETS],
+            state="readonly",
+            width=39,
+            font=("Segoe UI", 9),
+        )
+        self.combo_event_filter.pack(side="left", padx=(6, 12))
+        self.combo_event_filter.bind("<<ComboboxSelected>>", lambda _e: self._rerender_log())
 
         tk.Checkbutton(
             toolbar,
@@ -717,7 +836,20 @@ class ServerControlApp:
             activebackground=PANEL,
             activeforeground=ACCENT,
             font=("Segoe UI", 9),
-        ).pack(side="left")
+        ).pack(side="left", padx=(0, 12))
+
+        self.event_summary_badge = tk.Label(
+            toolbar,
+            textvariable=self.event_summary_var,
+            bg=CARD,
+            fg=MUTED,
+            font=("Segoe UI", 9, "bold"),
+            padx=10,
+            pady=3,
+            cursor="hand2",
+        )
+        self.event_summary_badge.pack(side="left")
+        self.event_summary_badge.bind("<Button-1>", lambda _e: self._toggle_all_errors_filter())
 
         self._make_btn(toolbar, "Xuất .log", self._export_log, padx=10, pady=4).pack(side="right", padx=(6, 0))
         self._make_btn(toolbar, "Sao chép", self._copy_log, padx=10, pady=4).pack(side="right", padx=(6, 0))
@@ -758,8 +890,10 @@ class ServerControlApp:
         self.log_text.tag_configure("MUTED", foreground=MUTED)
         self.log_text.tag_configure("WARNING", foreground=GOLD)
         self.log_text.tag_configure("ERROR", foreground=RED)
+        self.log_text.tag_configure("CRITICAL", foreground="#FF5C8A", background="#36111F", font=("Consolas", 10, "bold"))
         self.log_text.tag_configure("CMD_IN", foreground="#FFFFFF", font=("Consolas", 10, "bold"))
         self.log_text.tag_configure("CMD_OUT", foreground=BLUE)
+        self.log_text.tag_configure("EMPTY_HINT", foreground=MUTED, font=("Segoe UI", 10, "italic"))
 
         # Interactive CMD input bar
         cmd_bar = tk.Frame(self.tab_log, bg=PANEL, highlightthickness=1, highlightbackground=EDGE, padx=10, pady=7)
@@ -797,21 +931,57 @@ class ServerControlApp:
             tag="CMD_OUT",
         )
 
+    def _current_event_filter_key(self):
+        return EVENT_FILTER_LABEL_TO_KEY.get(self.var_event_filter.get(), "ALL")
+
+    def _toggle_all_errors_filter(self):
+        next_key = "ALL" if self._current_event_filter_key() == "ALL_ERRORS" else "ALL_ERRORS"
+        self.var_event_filter.set(EVENT_FILTER_KEY_TO_LABEL[next_key])
+        self._rerender_log()
+
+    def _update_event_summary(self):
+        critical = 0
+        errors = 0
+        warnings = 0
+        for tag, _text in self.log_buffer:
+            if tag == "CRITICAL":
+                critical += 1
+            elif tag == "ERROR":
+                errors += 1
+            elif tag == "WARNING":
+                warnings += 1
+        if critical > 0:
+            self.event_summary_var.set(f"{critical} nghiêm trọng · {errors} lỗi · {warnings} cảnh báo")
+            self.event_summary_badge.configure(bg=RED_DARK, fg="#FF5C8A")
+        elif errors > 0:
+            self.event_summary_var.set(f"{errors} lỗi · {warnings} cảnh báo")
+            self.event_summary_badge.configure(bg=RED_DARK, fg=RED)
+        elif warnings > 0:
+            self.event_summary_var.set(f"0 lỗi · {warnings} cảnh báo")
+            self.event_summary_badge.configure(bg="#362C15", fg=GOLD)
+        else:
+            self.event_summary_var.set("0 lỗi · 0 cảnh báo")
+            self.event_summary_badge.configure(bg=CARD, fg=MUTED)
+
     def _append_local_console(self, message, tag="CMD_OUT"):
         self.log_buffer.append((tag, message))
+        self._update_event_summary()
         if self._log_matches_filter(tag, message):
             self._insert_log_line(tag, message)
 
     def _log_matches_filter(self, tag, text):
-        if self.var_hide_status.get() and tag == "STATUS":
-            return False
-        kw = self.var_log_search.get().strip().lower()
-        if kw and kw not in text.lower():
-            return False
-        return True
+        return event_matches_filter(
+            self._current_event_filter_key(),
+            tag,
+            text,
+            hide_status=self.var_hide_status.get(),
+        )
 
     def _insert_log_line(self, tag, text):
         self.log_text.configure(state="normal")
+        if self._log_showing_empty_hint:
+            self.log_text.delete("1.0", "end")
+            self._log_showing_empty_hint = False
         self.log_text.insert("end", text + "\n", tag)
         # Keep widget line count bounded
         line_count = int(self.log_text.index("end-1c").split(".")[0])
@@ -824,21 +994,27 @@ class ServerControlApp:
     def _rerender_log(self):
         self.log_text.configure(state="normal")
         self.log_text.delete("1.0", "end")
+        self._log_showing_empty_hint = False
+        matched = 0
         for tag, text in self.log_buffer:
             if self._log_matches_filter(tag, text):
                 self.log_text.insert("end", text + "\n", tag)
+                matched += 1
+        if matched == 0 and self._current_event_filter_key() != "ALL":
+            label = self.var_event_filter.get()
+            self.log_text.insert("end", f'— Không có sự kiện nào khớp với bộ lọc: "{label}" —\n', "EMPTY_HINT")
+            self._log_showing_empty_hint = True
         if self.var_autoscroll.get():
             self.log_text.see("end")
         self.log_text.configure(state="disabled")
 
     def _clear_log(self):
         self.log_buffer.clear()
-        self.log_text.configure(state="normal")
-        self.log_text.delete("1.0", "end")
-        self.log_text.configure(state="disabled")
+        self._update_event_summary()
+        self._rerender_log()
 
     def _copy_log(self):
-        content = self.log_text.get("1.0", "end-1c")
+        content = "" if self._log_showing_empty_hint else self.log_text.get("1.0", "end-1c")
         self.root.clipboard_clear()
         self.root.clipboard_append(content)
         self._append_local_console("[GUI] Đã sao chép toàn bộ nội dung log hiện tại vào clipboard.", tag="CMD_OUT")
@@ -854,7 +1030,8 @@ class ServerControlApp:
         if not path:
             return
         try:
-            Path(path).write_text(self.log_text.get("1.0", "end-1c"), encoding="utf-8")
+            content = "" if self._log_showing_empty_hint else self.log_text.get("1.0", "end-1c")
+            Path(path).write_text(content, encoding="utf-8")
             self._append_local_console(f"[GUI] Đã xuất log ra file: {path}", tag="CMD_OUT")
         except OSError as exc:
             messagebox.showerror("Lỗi xuất log", str(exc), parent=self.root)
@@ -1847,6 +2024,19 @@ class ServerControlApp:
         elif current == str(self.tab_live):
             self._refresh_live_tab()
 
+    def _schedule_after(self, key, delay_ms, func):
+        if self.closing:
+            return
+        self._after_ids[key] = self.root.after(delay_ms, func)
+
+    def _cancel_polls(self):
+        for job_id in list(self._after_ids.values()):
+            try:
+                self.root.after_cancel(job_id)
+            except tk.TclError:
+                pass
+        self._after_ids.clear()
+
     def _schedule_polls(self):
         self._poll_log_queue()
         self._poll_metrics()
@@ -1866,7 +2056,9 @@ class ServerControlApp:
             if self._log_matches_filter(tag, text):
                 self._insert_log_line(tag, text)
             drained += 1
-        self.root.after(100, self._poll_log_queue)
+        if drained:
+            self._update_event_summary()
+        self._schedule_after("log", 100, self._poll_log_queue)
 
     def _poll_metrics(self):
         if self.closing:
@@ -1888,14 +2080,14 @@ class ServerControlApp:
                 else:
                     self._render_players_tree()
             self._metrics_tick += 1
-        self.root.after(1000, self._poll_metrics)
+        self._schedule_after("metrics", 1000, self._poll_metrics)
 
     def _poll_db_autorefresh(self):
         if self.closing:
             return
         if self.var_db_autorefresh.get() and self.notebook.select() == str(self.tab_db):
             self.refresh_db_tables()
-        self.root.after(3000, self._poll_db_autorefresh)
+        self._schedule_after("db", 3000, self._poll_db_autorefresh)
 
     def on_close(self):
         if self._is_server_running():
@@ -1906,6 +2098,7 @@ class ServerControlApp:
             ):
                 return
         self.closing = True
+        self._cancel_polls()
         try:
             logging.getLogger().removeHandler(self.log_handler)
         except Exception:

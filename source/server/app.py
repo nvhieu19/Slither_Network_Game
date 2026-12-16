@@ -114,6 +114,7 @@ class Session:
                     data = self.sock.recv(16384)
                 except socket.timeout:
                     if time.monotonic()-self.last_seen > HEARTBEAT_TIMEOUT:
+                        LOG.warning("TIMEOUT addr=%s reason=heartbeat_timeout", self.address)
                         break
                     continue
                 if not data:
@@ -129,11 +130,14 @@ class Session:
                     try:
                         self.app.handle(self, message)
                     except (ValueError, ProtocolError) as exc:
+                        LOG.warning("CLIENT_ERROR addr=%s type=%s error=%s", self.address, message.get("type"), exc)
                         self.send({"type": "ERROR", "message": str(exc)})
                     except Exception:
                         LOG.exception("Request failed for %s", self.address)
                         self.send({"type": "ERROR", "message": "Máy chủ không xử lý được yêu cầu. Xem log server."})
-        except (OSError, ProtocolError):
+        except ProtocolError as exc:
+            LOG.warning("PROTOCOL_ERROR addr=%s error=%s", self.address, exc)
+        except OSError:
             pass
         finally:
             self.close()
