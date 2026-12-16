@@ -175,13 +175,13 @@ class ServerAdminLiveAndGuiTests(unittest.TestCase):
         root.withdraw()
         app = ServerControlApp(
             root,
-            host="127.0.0.1",
             port=0,
             db_mode="sqlite",
             db_path=str(self.db_path),
             auto_start=False,
         )
         try:
+            self.assertEqual(app.var_host.get(), "0.0.0.0")
             app.start_server()
             self.assertTrue(app.server.ready.wait(3))
 
@@ -221,7 +221,7 @@ class ServerAdminLiveAndGuiTests(unittest.TestCase):
 
                 # Busy port check must catch an already-running GameServer on the same port
                 with self.assertRaises(OSError):
-                    ServerControlApp._check_port_available("127.0.0.1", app.server.port)
+                    ServerControlApp._check_port_available("0.0.0.0", app.server.port)
             finally:
                 client.close()
         finally:

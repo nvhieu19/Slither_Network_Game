@@ -153,7 +153,7 @@ class Session:
 
 
 class GameServer:
-    def __init__(self, database, host="127.0.0.1", port=5555):
+    def __init__(self, database, host="0.0.0.0", port=5555):
         self.db, self.host, self.port = database, host, port
         self.lock = threading.RLock()
         self.sessions, self.users, self.rooms, self.tokens = set(), {}, {}, {}

@@ -161,9 +161,9 @@ Công cụ `python -m tools.check_mysql` kiểm tra pool, đăng ký, khóa ngo�
 
 ## 6. Chạy nhiều máy qua LAN
 
-1. Máy A chạy MySQL nếu dùng MySQL; chạy game server với `--host 0.0.0.0`.
+1. Máy A chạy MySQL nếu dùng MySQL; khởi chạy server (mặc định bind `0.0.0.0`, kể cả khi mở GUI). Nếu cấu hình `SERVER_HOST` trong `.env`, đặt giá trị này thành `0.0.0.0`.
 2. Trên máy A, xem IPv4 bằng `ipconfig` (Windows) hoặc `ip addr` (Linux), ví dụ `192.168.1.10`.
-3. Cho phép Python/server và TCP 5555 qua tường lửa trên mạng nội bộ. Không cần mở cổng 3306 cho máy chơi game.
+3. Nếu Windows Firewall hỏi, chỉ cho phép Python/server trên mạng riêng; nếu vẫn không kết nối được, kiểm tra cho phép TCP 5555 trên mạng nội bộ. Không cần mở cổng 3306 cho máy chơi game.
 4. Máy B/C cài thư viện rồi chạy `python -m client --host 192.168.1.10 --port 5555`, hoặc nhập IP/cổng ở màn hình đăng nhập.
 5. Mỗi máy đăng ký tài khoản khác nhau, tham gia cùng phòng. `127.0.0.1` chỉ trỏ tới chính máy đang chạy client, không trỏ tới máy A.
 

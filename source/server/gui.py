@@ -342,7 +342,7 @@ class PlayerDialog(tk.Toplevel):
 class ServerControlApp:
     """Main Tkinter Server GUI application for Neon Slither."""
 
-    def __init__(self, root, host="127.0.0.1", port=5555, db_mode="sqlite", db_path=None, auto_start=True):
+    def __init__(self, root, host="0.0.0.0", port=5555, db_mode="sqlite", db_path=None, auto_start=True):
         self.root = root
         self.root.title("NEON SLITHER · Server Control Panel")
         self.root.geometry("1280x820")
@@ -1748,7 +1748,7 @@ class ServerControlApp:
     def start_server(self):
         if self._is_server_running():
             return
-        host = self.var_host.get().strip() or "127.0.0.1"
+        host = self.var_host.get().strip() or "0.0.0.0"
         try:
             port = int(self.var_port.get().strip())
             if not 0 <= port <= 65535:
@@ -1920,7 +1920,7 @@ class ServerControlApp:
 
 def run_gui(host=None, port=None, db_mode=None, db_path=None, auto_start=True):
     load_env()
-    resolved_host = host or os.getenv("SERVER_HOST", "127.0.0.1")
+    resolved_host = host or os.getenv("SERVER_HOST", "0.0.0.0")
     resolved_port = int(port if port is not None else os.getenv("SERVER_PORT", "5555"))
     resolved_mode = db_mode or os.getenv("DATABASE_MODE", "sqlite")
     resolved_path = db_path or str(ROOT / "data" / "slither.db")
@@ -1943,7 +1943,7 @@ if __name__ == "__main__":
 
     load_env()
     parser = argparse.ArgumentParser(description="Neon Slither Server Control Panel (GUI)")
-    parser.add_argument("--host", default=os.getenv("SERVER_HOST", "127.0.0.1"))
+    parser.add_argument("--host", default=os.getenv("SERVER_HOST", "0.0.0.0"))
     parser.add_argument("--port", type=int, default=int(os.getenv("SERVER_PORT", "5555")))
     parser.add_argument("--database", choices=["sqlite", "mysql"], default=os.getenv("DATABASE_MODE", "sqlite"))
     parser.add_argument("--db-path", default=str(ROOT / "data" / "slither.db"))

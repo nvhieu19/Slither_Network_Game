@@ -22,7 +22,7 @@ def load_env():
 def main():
     load_env()
     parser = argparse.ArgumentParser(description="Neon Slither authoritative TCP server")
-    parser.add_argument("--host", default=os.getenv("SERVER_HOST", "127.0.0.1"))
+    parser.add_argument("--host", default=os.getenv("SERVER_HOST", "0.0.0.0"))
     parser.add_argument("--port", type=int, default=int(os.getenv("SERVER_PORT", "5555")))
     parser.add_argument("--database", choices=["sqlite", "mysql"], default=os.getenv("DATABASE_MODE", "sqlite"))
     parser.add_argument("--db-path", default=str(ROOT/"data"/"slither.db"))
